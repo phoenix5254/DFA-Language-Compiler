@@ -1,31 +1,31 @@
 # test_parser.py
+"""
+Tests for parser.py. Run with:   python test_parser.py
+(pytest also works, because every test is a function named test_...)
 
-# Test script for parser.py.
-# Can run with pytest since all tests are functions beginning with test_.
-
-# Each test will lex a small program with the hand written lexer (myTokenizer.py),
-# parse it and if appropriate pass to semantic_analyzer.py to show that the
-# three components work together.
-
+Each test lexes a small program with the hand-written lexer (myTokenizer.py),
+parses it, and - where it makes sense - passes the result on to
+semantic_analyzer.py to show that the three stages fit together.
+"""
 
 from myTokenizer import Lexer
-from parser import parse
+from parser import parse, SemanticDFA
 from semantic_analyzer import analyze_dfa
 
 
 def lex(text):
-    # Lex with myTokenizer. Fails the test if the lexer itself complains.
+    """Lex with myTokenizer. Fails the test if the lexer itself complains."""
     found, error = Lexer(text).tokenizer()
     assert error is None, f"unexpected lexical error: {error}"
     return found
 
 
 def lex_with_lines(text):
-    
-    # myTokenizer does not give tokens line numbers. The parser uses them when
-    # they exist (to say WHICH table row is too short), so to test that part,
-    # lex each line separately and add a .lineno to its tokens.
-    
+    """
+    myTokenizer does not give tokens line numbers. The parser uses them when
+    they exist (to say WHICH table row is too short), so to test that part,
+    lex each line separately and add a .lineno to its tokens.
+    """
     found = []
     line_number = 1
     for line in text.split("\n"):
@@ -38,6 +38,11 @@ def lex_with_lines(text):
 
 def codes(errors):
     return [e.code for e in errors]
+
+
+def analyze(dfa):
+    """Run the semantic analyzer (it needs an object, not a dictionary)."""
+    return analyze_dfa(SemanticDFA(dfa))
 
 
 # ------------------------------------------------------------
@@ -76,14 +81,14 @@ def test_format_a_with_table_matches_semantic_analyzer():
     assert dfa["start_state"] == "q1"
     assert dfa["final_states"] == ["q4"]
     assert len(dfa["transitions"]) == 15
-    assert analyze_dfa(dfa).is_valid
+    assert analyze(dfa)["success"]
 
 
 def test_format_b_inline_matches_semantic_analyzer():
     dfa, errors = parse(lex(SPEC_INLINE))
     assert errors == []
     assert len(dfa["transitions"]) == 15
-    assert analyze_dfa(dfa).is_valid
+    assert analyze(dfa)["success"]
 
 
 def test_both_formats_describe_the_same_dfa():
@@ -106,7 +111,7 @@ def test_format_a_with_transition_list_instead_of_table():
     dfa, errors = parse(lex(text))
     assert errors == []
     assert dfa["alphabet"] == ["0", "1"]          # NUMBER tokens become text
-    assert analyze_dfa(dfa).is_valid
+    assert analyze(dfa)["success"]
 
 
 def test_format_b_with_a_table():
@@ -118,7 +123,7 @@ def test_format_b_with_a_table():
     """
     dfa, errors = parse(lex(text))
     assert errors == []
-    assert analyze_dfa(dfa).is_valid
+    assert analyze(dfa)["success"]
 
 
 def test_q0_can_be_a_state_name_and_the_keyword_in_the_same_program():
@@ -137,7 +142,7 @@ def test_q0_can_be_a_state_name_and_the_keyword_in_the_same_program():
     assert errors == []
     assert dfa["states"] == ["q0", "q1"]
     assert dfa["start_state"] == "q0"
-    assert analyze_dfa(dfa).is_valid
+    assert analyze(dfa)["success"]
 
 
 def test_definitions_may_follow_the_table():
@@ -300,23 +305,130 @@ def test_nondeterminism_passes_the_parser_and_fails_semantics():
     text = "M = ({s, t}, {a}, δ, s, {t}) δ(s,a)=s δ(s,a)=t δ(t,a)=t"
     dfa, errors = parse(lex(text))
     assert errors == []
-    result = analyze_dfa(dfa)
-    assert not result.is_valid
-    assert "NONDETERMINISTIC_TRANSITION" in [e.code for e in result.errors]
+    result = analyze(dfa)
+    assert not result["success"]
+    assert "SEM010" in [e["code"] for e in result["errors"]]      # multiple definitions
 
 
 def test_epsilon_word_passes_the_parser_and_fails_semantics():
     text = "M = ({s}, {a}, δ, s, {s}) δ(s,a)=s δ(s,epsilon)=s"
     dfa, errors = parse(lex(text))
     assert errors == []
-    assert "EPSILON_TRANSITION" in [e.code for e in analyze_dfa(dfa).errors]
+    assert "SEM012" in [e["code"] for e in analyze(dfa)["errors"]]      # epsilon not allowed
 
 
 def test_missing_transitions_pass_the_parser_and_fail_semantics():
     text = "M = ({s, t}, {a, b}, δ, s, {t}) δ(s,a)=t"
     dfa, errors = parse(lex(text))
     assert errors == []
-    assert "MISSING_TRANSITION" in [e.code for e in analyze_dfa(dfa).errors]
+    assert "SEM011" in [e["code"] for e in analyze(dfa)["errors"]]      # missing transition
+
+
+# ------------------------------------------------------------
+# New grammar (grammar_1.txt)
+# ------------------------------------------------------------
+
+LABELLED = """
+M = (Q = {s, t}, Σ = {a, b}, δ, q0 = s, F = {t})
+δ (s,a)=t, (s,b)=s, (t,a)=t, (t,b)=s
+"""
+
+
+def test_labelled_tuple_with_grouped_transitions():
+    dfa, errors = parse(lex(LABELLED))
+    assert errors == []
+    assert dfa["states"] == ["s", "t"]
+    assert dfa["alphabet"] == ["a", "b"]
+    assert dfa["start_state"] == "s"
+    assert dfa["final_states"] == ["t"]
+    assert len(dfa["transitions"]) == 4
+    assert analyze(dfa)["success"]
+
+
+def test_labelled_tuple_describes_the_same_dfa_as_the_inline_tuple():
+    a, _ = parse(lex(LABELLED))
+    b, _ = parse(lex("M = ({s, t}, {a, b}, δ, s, {t}) δ(s,a)=t δ(s,b)=s δ(t,a)=t δ(t,b)=s"))
+    as_tuples = lambda dfa: sorted((t["from"], t["symbol"], t["to"]) for t in dfa["transitions"])
+    assert as_tuples(a) == as_tuples(b)
+    assert (a["states"], a["alphabet"], a["start_state"], a["final_states"]) == \
+           (b["states"], b["alphabet"], b["start_state"], b["final_states"])
+
+
+def test_delta_and_DELTA_spellings_are_accepted_everywhere():
+    text = """
+    M = (Q, Σ, DELTA, q0, F)
+    Q = {s, t}
+    Σ = {a}
+    delta = Q X Σ -> Q
+    q0 = s
+    F = {t}
+    δ(s,a)=t DELTA(t,a)=t
+    """
+    dfa, errors = parse(lex(text))
+    assert errors == []
+    assert len(dfa["transitions"]) == 2
+    assert analyze(dfa)["success"]
+
+
+def test_arrow_can_replace_equals_in_transitions():
+    dfa, errors = parse(lex("M = ({s, t}, {a}, δ, s, {t}) δ(s,a)->t δ(t,a)->t"))
+    assert errors == []
+    assert analyze(dfa)["success"]
+
+
+def test_sets_may_be_written_without_commas():
+    dfa, errors = parse(lex("M = ({s t}, {a b}, δ, s, {t}) δ(s,a)=t δ(s,b)=s δ(t,a)=t δ(t,b)=s"))
+    assert errors == []
+    assert dfa["states"] == ["s", "t"]
+    assert dfa["alphabet"] == ["a", "b"]
+
+
+def test_labels_in_a_labelled_tuple_can_be_any_letters():
+    text = "M = (S = {s t}, A = {a}, DELTA, i = s, E = {t}) δ(s,a)=t δ(t,a)=t"
+    dfa, errors = parse(lex(text))
+    assert errors == []
+    assert dfa["start_state"] == "s"
+    assert dfa["final_states"] == ["t"]
+
+
+def test_q0_as_label_and_as_state_name_in_a_labelled_tuple():
+    text = "M = (Q = {q0, q1}, Σ = {a}, δ, q0 = q0, F = {q1}) δ(q0,a)=q1 δ(q1,a)=q1"
+    dfa, errors = parse(lex(text))
+    assert errors == []
+    assert dfa["states"] == ["q0", "q1"]
+    assert dfa["start_state"] == "q0"
+    assert analyze(dfa)["success"]
+
+
+def test_labelled_tuple_missing_a_component_is_a_syntax_error():
+    dfa, errors = parse(lex("M = (Q = {s}, Σ = {a}, δ, q0 = s) δ(s,a)=s"))
+    assert dfa is None
+    assert codes(errors) == ["PAR001"]
+
+
+def test_definitions_not_allowed_after_a_labelled_tuple():
+    dfa, errors = parse(lex("M = (Q = {s}, Σ = {a}, δ, q0 = s, F = {s}) Q = {s}"))
+    assert codes(errors) == ["PAR007"]
+
+
+def test_grouped_entries_keep_their_own_line_numbers():
+    text = "M = (Q = {s, t}, Σ = {a}, δ, q0 = s, F = {t})\nδ (s,a)=t,\n    (t,a)=t"
+    dfa, errors = parse(lex_with_lines(text))
+    assert errors == []
+    assert [t["line"] for t in dfa["transitions"]] == [2, 3]
+
+
+def test_nondeterminism_in_grouped_entries_is_caught_by_semantics():
+    text = "M = (Q = {s, t}, Σ = {a}, δ, q0 = s, F = {t}) δ (s,a)=t, (s,a)=s, (t,a)=t"
+    dfa, errors = parse(lex(text))
+    assert errors == []
+    assert "SEM010" in [e["code"] for e in analyze(dfa)["errors"]]
+
+
+def test_whole_pipeline_with_line_numbers():
+    dfa, errors = parse(lex_with_lines(SPEC_TABLE))
+    assert errors == []
+    assert analyze(dfa)["success"]
 
 
 # ------------------------------------------------------------

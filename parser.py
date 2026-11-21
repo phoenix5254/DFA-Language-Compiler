@@ -75,6 +75,8 @@ KEYWORD_TYPES = {
     "Σ": "KW_SIGMA",
     "δ": "KW_DELTA",
     "F": "KW_F",
+    "delta": "KW_DELTA",    # the lexer also gives these two spellings of δ
+    "DELTA": "KW_DELTA",    # (transition_symbol in grammar.txt)
 }
 
 # The five components, in the order the project brief gives them.
@@ -342,7 +344,7 @@ def check_brackets(token_list):
 # ============================================================
 
 # ---------------- program ----------------
-# Two different types of tuples, which means two different types of
+# Three different types of tuples, which means two different types of
 
 # bodies. Definitions (Q = ..., δ = ...) can only come after THE named
 # tuple as there is nothing to define in THE inline tuple. This is
@@ -358,7 +360,16 @@ def p_program_inline(p):
     p[0] = build_dfa(p.slice[1], False, p[3], p[4])
 
 
-# ---------------- the two tuples ----------------
+# This is the third form (grammar.txt formate_a). Each component is given
+# its name in brackets. As with the inline tuple there are no separate
+# definitions, so the in-line definition is used. It is processed by
+# build_dfa() in exactly the same way.
+def p_program_labelled(p):
+    'program : IDENTIFIER EQUAL labelled_tuple inline_body'
+    p[0] = build_dfa(p.slice[1], False, p[3], p[4])
+
+
+# ---------------- the three tuples ----------------
 
 # Format A: just the component names. Their values are given below.
 # The lexer has generated q0 as a normal name with no '=' following it, so
@@ -384,6 +395,31 @@ def p_inline_tuple(p):
         "start": p[8],
         "finals": p[10],
     }
+
+
+# Format C (formate_a in grammar.txt): each component is written with its
+# name, e.g.  ( Q = {...}, Σ = {...}, δ, q0 = q1, F = {...} ). Note that 
+# everything before the equals sign is simply a label. (any letters can be used) 
+# The meaning of each part is determined by its position in the format. 
+# The values are represented as Token objects, in the same format as the inline tuple.
+def p_labelled_tuple(p):
+    'labelled_tuple : LPAREN label EQUAL name_set COMMA label EQUAL name_set COMMA KW_DELTA COMMA label EQUAL name COMMA label EQUAL name_set RPAREN'
+    p[0] = {
+        "states": p[4],
+        "alphabet": p[8],
+        "start": p[14],
+        "finals": p[18],
+    }
+
+
+# The word in front of "=" inside a labelled tuple.
+def p_label(p):
+    '''label : KW_Q
+             | KW_SIGMA
+             | KW_Q0
+             | KW_F
+             | IDENTIFIER'''
+    p[0] = p.slice[1]
 
 
 # ---------------- bodies (lists of statements, in the order written) ----------------
@@ -448,9 +484,29 @@ def p_delta_decl(p):
 
 
 # δ(q1,a)=q2   (a comma after it is optional, as in grammar.txt)
+# One δ can also be followed by several entries: δ (q1,a)=q2, (q1,b)=q3
+# and "->" can be used instead of "=" (transition_function in grammar.txt).
 def p_transition(p):
-    'transition : KW_DELTA LPAREN name COMMA name RPAREN EQUAL name optional_comma'
-    p[0] = ("transition", p.slice[1], p[3], p[5], p[8])
+    'transition : KW_DELTA entry_list'
+    p[0] = ("transition", p.slice[1], p[2])
+
+
+def p_entry_list_one(p):
+    'entry_list : entry'
+    p[0] = [p[1]]
+
+
+def p_entry_list_more(p):
+    'entry_list : entry_list entry'
+    p[0] = p[1] + [p[2]]
+
+
+#One transition is given in this form. (state, symbol) = destination. However,
+# the token ( is included in order to give each transition its own line number.
+def p_entry(p):
+    '''entry : LPAREN name COMMA name RPAREN EQUAL name optional_comma
+             | LPAREN name COMMA name RPAREN ARROW name optional_comma'''
+    p[0] = (p[2], p[4], p[7], p.slice[1])
 
 
 # δ a b c  q1 q2 q3 ...   -- a flat run of names; cut into rows in build_dfa
@@ -483,9 +539,11 @@ def p_name_list_one(p):
     p[0] = [p[1]]
 
 
+# Commas between names are optional: {a, b} and {a b} (set_definition in grammar.txt)
 def p_name_list_more(p):
-    'name_list : name_list COMMA name'
-    p[0] = p[1] + [p[3]]
+    '''name_list : name_list COMMA name
+                 | name_list name'''
+    p[0] = p[1] + [p[len(p) - 1]]
 
 
 def p_name_run_one(p):
@@ -739,12 +797,13 @@ def build_dfa(name_token, named, tuple_data, statements):
             delta_token = statement[1]
             require_delta_ready(named, defined, delta_token)
 
-            dfa["transitions"].append({
-                "from": statement[2].value,
-                "symbol": statement[3].value,
-                "to": statement[4].value,
-                "line": delta_token.lineno,
-            })
+            for entry in statement[2]:
+                dfa["transitions"].append({
+                    "from": entry[0].value,
+                    "symbol": entry[1].value,
+                    "to": entry[2].value,
+                    "line": entry[3].lineno,
+                })
 
         # ---- δ a b c ... (table) ----
         else:
@@ -828,6 +887,16 @@ M = ({q1, q2, q3, q4, Trap}, {a, b, c}, δ, q1, {q4})
 δ(Trap,a)=Trap δ(Trap,b)=Trap δ(Trap,c)=Trap
 """,
 
+    "Labelled tuple, grouped transitions (grammar.txt)": """\
+M = (Q = {q1, q2}, Σ = {a, b}, δ, q0 = q1, F = {q2})
+δ (q1,a)=q2, (q1,b)=q1, (q2,a)=q2, (q2,b)=q1
+""",
+
+    "Labelled tuple, delta/DELTA spelling, -> and no commas in sets": """\
+M = (Q = {s t}, Σ = {0 1}, DELTA, q0 = s, F = {t})
+delta (s,0)->t (s,1)->s (t,0)->t (t,1)->s
+""",
+
     "Error: δ used before Σ is defined": """\
 M = (Q, Σ, δ, q0, F)
 Q = {q1, q2}
@@ -875,6 +944,37 @@ def print_dfa(dfa):
         print(f"      {t['from']} --{t['symbol']}--> {t['to']}")
 
 
+# The semantic analyzer uses attributes (dfa.states, dfa.transitions etc) 
+# rather than dictionary keys. We've wrapped the dictionary returned from parse() 
+# in an object containing these attributes, so that we're able to invoke the 
+# semantic analyzer in our demo (and the tests).
+class SemanticDFA:
+
+    def __init__(self, dfa):
+        self.name = dfa["name"]
+        self.states = dfa["states"]
+        self.alphabet = dfa["alphabet"]
+        self.start_state = dfa["start_state"]
+        self.final_states = dfa["final_states"]
+        self.transitions = []
+        for t in dfa["transitions"]:
+            self.transitions.append((t["from"], t["symbol"], t["to"]))
+
+    # The analyzer calls this when the DFA is valid.
+    def to_dict(self):
+        transitions = []
+        for source, symbol, destination in self.transitions:
+            transitions.append({"from": source, "symbol": symbol, "to": destination})
+        return {
+            "name": self.name,
+            "states": self.states,
+            "alphabet": self.alphabet,
+            "start_state": self.start_state,
+            "final_states": self.final_states,
+            "transitions": transitions,
+        }
+
+
 def process(text):
     # Lex, parse and (if possible) semantically check one program.
     print("\n--- Program ---")
@@ -899,12 +999,16 @@ def process(text):
 
     # Stage 3 is in semantic_analyzer.py; use it if it is next to this file.
     try:
-        from semantic_analyzer import analyze_dfa, print_semantic_result
+        from semantic_analyzer import analyze_dfa
     except ImportError:
         print("\n(semantic_analyzer.py not found next to this file; skipping stage 3)")
         return
 
-    print_semantic_result(analyze_dfa(dfa))
+    result = analyze_dfa(SemanticDFA(dfa))
+    print("\nSemantic Analysis:", "PASSED" if result["success"] else "FAILED")
+    print(result["message"])
+    for error in result["errors"]:
+        print("  ", error["code"], error["message"])
 
 
 def run():
